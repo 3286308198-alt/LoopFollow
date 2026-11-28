@@ -1,0 +1,66 @@
+name: Build LoopFollow free-sign ipa
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Pod install
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          if [ ! -d "Pods" ] || [ ! -f "Pods/Manifest.lock" ]; then
+            pod install --repo-update
+          else
+            pod install
+          fi
+
+      - name: Build (unsigned)
+        run: |
+          set -o pipefail
+          rm -rf build
+          xcodebuild \
+            -workspace LoopFollow.xcworkspace \
+            -scheme LoopFollow \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/LoopFollow.xcarchive \
+            archive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=ABCDE12345 \
+            | tail -60
+
+      - name: Package unsigned ipa
+        run: |
+          set -euo pipefail
+          APP=$(find build/LoopFollow.xcarchive/Products/Applications -maxdepth 1 -name "*.app" | head -1)
+          echo "app: $APP"
+          rm -rf out && mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          rm -rf out/Payload/*.app/Watch out/Payload/*.app/PlugIns
+          python3 - <<'PY'
+          import plistlib, glob
+          p = glob.glob('out/Payload/*.app/Info.plist')[0]
+          d = plistlib.load(open(p, 'rb'))
+          d['CFBundleIdentifier'] = 'com.ninuo.loopfollow'
+          d['LFAppGroupBaseBundleID'] = 'com.ninuo.loopfollow'
+          for t in d.get('CFBundleURLTypes', []):
+              name = t.get('CFBundleURLName', '')
+              if 'LoopFollow' in name:
+                  t['CFBundleURLName'] = name.replace(name.split('.LoopFollow')[0], 'com.ninuo') if 'LoopFollow' in name else name
+          plistlib.dump(d, open(p, 'wb'), fmt=plistlib.FMT_BINARY)
+          print('bundle id:', plistlib.load(open(p, 'rb'))['CFBundleIdentifier'])
+          print('url types:', plistlib.load(open(p, 'rb')).get('CFBundleURLTypes'))
+          PY
+          cd out && zip -qry LoopFollow-8.0.0-free-sign.ipa Payload && ls -lh LoopFollow-8.0.0-free-sign.ipa
+
+      - name: Upload ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: LoopFollow-free-sign-ipa
+          path: out/LoopFollow-8.0.0-free-sign.ipa
+          retention-days: 7
